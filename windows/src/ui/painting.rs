@@ -700,7 +700,7 @@ fn draw_settings_tab(hdc: HDC, y: i32, state: &mut UiState, fonts: &Fonts) {
         left: x,
         top: card2_top,
         right: x + CONTENT_WIDTH,
-        bottom: card2_top + 130,
+        bottom: card2_top + 96,
     };
     draw_rounded_rect(hdc, &card2, CARD_RADIUS, CLR_BACKGROUND, CLR_BORDER);
 
@@ -714,7 +714,7 @@ fn draw_settings_tab(hdc: HDC, y: i32, state: &mut UiState, fonts: &Fonts) {
     );
 
     // Show current version in tiny text next to "Updates" heading
-    let version_text = format!("v{}", updater::APP_VERSION);
+    let version_text = format!("v{}", updater::display_version());
     draw_text_simple(
         hdc,
         &version_text,
@@ -725,50 +725,16 @@ fn draw_settings_tab(hdc: HDC, y: i32, state: &mut UiState, fonts: &Fonts) {
     );
     draw_text_simple(
         hdc,
-        "Auto-Update",
-        inner_x,
-        card2_top + 38,
-        CLR_FOREGROUND,
-        fonts.small_bold,
-    );
-    draw_text_simple(
-        hdc,
-        "Automatically download and install updates",
-        inner_x,
-        card2_top + 54,
-        CLR_MUTED_FG,
-        fonts.xs,
-    );
-    state.auto_update_toggle.rect = draw_toggle(
-        hdc,
-        toggle_x,
-        card2_top + 42,
-        state.auto_update_toggle.checked,
-    );
-
-    // Divider
-    let div_y = card2_top + 74;
-    unsafe {
-        let pen = CreatePen(PS_SOLID, 1, CLR_BORDER);
-        let old = SelectObject(hdc, HGDIOBJ::from(pen));
-        let _ = MoveToEx(hdc, inner_x, div_y, None);
-        let _ = LineTo(hdc, inner_right, div_y);
-        SelectObject(hdc, old);
-        let _ = DeleteObject(HGDIOBJ::from(pen));
-    }
-
-    draw_text_simple(
-        hdc,
         "Check for Updates",
         inner_x,
-        div_y + 12,
+        card2_top + 40,
         CLR_FOREGROUND,
         fonts.small_bold,
     );
 
     if !state.update_status_text.is_empty() {
         let s = state.update_status_text.clone();
-        draw_text_simple(hdc, &s, inner_x, div_y + 28, CLR_BRAND, fonts.xs);
+        draw_text_simple(hdc, &s, inner_x, card2_top + 58, CLR_BRAND, fonts.xs);
     }
 
     // Button
@@ -777,7 +743,7 @@ fn draw_settings_tab(hdc: HDC, y: i32, state: &mut UiState, fonts: &Fonts) {
     let btn_w = bw + 28;
     let btn_h = bh + 12;
     let btn_x = inner_right - btn_w;
-    let btn_y = div_y + 10;
+    let btn_y = card2_top + 38;
     let btn_rect = RECT {
         left: btn_x,
         top: btn_y,

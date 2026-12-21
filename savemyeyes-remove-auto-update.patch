@@ -1,0 +1,823 @@
+diff --git a/shared/Cargo.toml b/shared/Cargo.toml
+index 8c4e723..063553f 100644
+--- a/shared/Cargo.toml
++++ b/shared/Cargo.toml
+@@ -1,9 +1,9 @@
+ ﻿[package]
+ name = "savemyeyes-shared"
+-version = "26.1.0"
++version.workspace = true
+ description = "Shared types and logic for SaveMyEyes"
+-authors = ["KraftPixel"]
+-edition = "2021"
++authors.workspace = true
++edition.workspace = true
+ 
+ [dependencies]
+ serde = { version = "1", features = ["derive"] }
+diff --git a/shared/src/config.rs b/shared/src/config.rs
+index 3da6873..68e4c5c 100644
+--- a/shared/src/config.rs
++++ b/shared/src/config.rs
+@@ -17,8 +17,6 @@ pub struct AppConfig {
+     pub hotkey_toggle: String,
+     pub hotkey_increase: String,
+     pub hotkey_decrease: String,
+-    #[serde(default = "default_auto_update")]
+-    pub auto_update: bool,
+     /// Multi-monitor independent brightness control
+     #[serde(default)]
+     pub multi_monitor: bool,
+@@ -30,10 +28,6 @@ pub struct AppConfig {
+     pub per_display_opacity: HashMap<String, f32>,
+ }
+ 
+-fn default_auto_update() -> bool {
+-    true
+-}
+-
+ fn default_last_opacity() -> f32 {
+     0.3
+ }
+@@ -49,7 +43,6 @@ impl Default for AppConfig {
+             hotkey_toggle: "Ctrl+Alt+End".into(),
+             hotkey_increase: "Ctrl+Alt+Up".into(),
+             hotkey_decrease: "Ctrl+Alt+Down".into(),
+-            auto_update: true,
+             multi_monitor: false,
+             per_monitor_opacity: HashMap::new(),
+             per_display_opacity: HashMap::new(),
+diff --git a/shared/src/updater.rs b/shared/src/updater.rs
+index 81af0ed..1d433ae 100644
+--- a/shared/src/updater.rs
++++ b/shared/src/updater.rs
+@@ -1,64 +1,70 @@
+-﻿// HTTP-based update checker against GitHub releases (platform-agnostic)
++// Manual update check against GitHub Releases (platform-agnostic).
++//
++// This only reports whether a newer release exists. It never downloads
++// or installs anything; the user gets new versions from the Releases page.
+ 
+ use std::sync::atomic::{AtomicBool, Ordering};
++use std::time::Duration;
+ 
+-static CHECKING: AtomicBool = AtomicBool::new(false);
+-
+-/// GitHub repository used for update checks and release downloads.
+-pub const GITHUB_REPOSITORY: &str = "kimchi5005/SaveMyEyes";
++static CHECKING: AtomicBool = AtomicBool::new(false);
++
++/// GitHub repository used for update checks.
++pub const GITHUB_REPOSITORY: &str = "kimchi5005/SaveMyEyes";
+ pub const RELEASES_URL: &str = "https://github.com/kimchi5005/SaveMyEyes/releases";
++const LATEST_RELEASE_API_URL: &str =
++    "https://api.github.com/repos/kimchi5005/SaveMyEyes/releases/latest";
++
++/// Application version, taken from the workspace package version in the
++/// root Cargo.toml (e.g. "26.1.0"). Change the version there only; the
++/// UI display and this update check both follow it.
++pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+ 
+-/// Application version 窶・single source of truth
+-pub const APP_VERSION: &str = "26.1";
++/// Version as shown in the UI: "26.1.0" is displayed as "26.1".
++pub fn display_version() -> &'static str {
++    display_version_of(APP_VERSION)
++}
++
++/// Display form of a version: a trailing ".0" patch component is dropped,
++/// so "26.2.0" shows as "26.2" while "26.2.1" stays "26.2.1".
++pub fn display_version_of(version: &str) -> &str {
++    version.strip_suffix(".0").unwrap_or(version)
++}
+ 
+ #[derive(Debug)]
+ pub enum UpdateResult {
++    /// The latest release is not newer than the running version.
+     NoUpdate,
+-    UpdateAvailable {
+-        version: String,
+-        #[allow(dead_code)]
+-        url: String,
+-        download_url: String,
+-    },
+-    #[allow(dead_code)]
++    /// A newer release exists. `url` is its GitHub Releases page.
++    UpdateAvailable { version: String, url: String },
++    /// The check could not be completed (offline, no release yet, ...).
+     Error(String),
+ }
+ 
+-/// Check for updates by fetching the latest release info from GitHub.
+-/// `asset_suffix` should be ".exe" on Windows, ".dmg" on macOS, etc.
+-/// This runs synchronously 窶・call from a background thread.
+-pub fn check_for_update(current_version: &str, asset_suffix: &str) -> UpdateResult {
++/// Check GitHub Releases for a newer version than the running one.
++/// This runs synchronously — call from a background thread.
++pub fn check_for_update() -> UpdateResult {
+     if CHECKING.swap(true, Ordering::SeqCst) {
+         return UpdateResult::Error("Already checking".into());
+     }
+ 
+-    let result = do_check(current_version, asset_suffix);
++    let result = do_check(APP_VERSION);
+     CHECKING.store(false, Ordering::SeqCst);
+     result
+ }
+ 
+-fn do_check(current_version: &str, asset_suffix: &str) -> UpdateResult {
+-    let url = format!(
+-        "https://api.github.com/repos/{}/releases/latest",
+-        GITHUB_REPOSITORY
+-    );
+-
+-    let response = match ureq::get(&url)
+-        .set("User-Agent", "SaveMyEyes-Updater")
+-        .set("Accept", "application/json")
++fn do_check(current_version: &str) -> UpdateResult {
++    let agent = ureq::AgentBuilder::new()
++        .timeout(Duration::from_secs(10))
++        .build();
++    let response = match agent
++        .get(LATEST_RELEASE_API_URL)
++        .set("User-Agent", &format!("SaveMyEyes/{}", APP_VERSION))
++        .set("Accept", "application/vnd.github+json")
+         .call()
+     {
+         Ok(r) => r,
+-        Err(e) => {
+-            let err_str = e.to_string();
+-            if err_str.contains("404")
+-                || err_str.contains("network")
+-                || err_str.contains("connect")
+-            {
+-                return UpdateResult::NoUpdate;
+-            }
+-            return UpdateResult::Error(format!("Request failed: {}", err_str));
+-        }
++        // Includes 404 when the repository has no published release yet.
++        Err(e) => return UpdateResult::Error(format!("Request failed: {}", e)),
+     };
+ 
+     let body = match response.into_string() {
+@@ -66,118 +72,85 @@ fn do_check(current_version: &str, asset_suffix: &str) -> UpdateResult {
+         Err(e) => return UpdateResult::Error(format!("Failed to read response: {}", e)),
+     };
+ 
+-    let tag = extract_json_string(&body, "tag_name").unwrap_or_default();
+-    let html_url = extract_json_string(&body, "html_url")
+-        .unwrap_or_else(|| RELEASES_URL.into());
++    let release: serde_json::Value = match serde_json::from_str(&body) {
++        Ok(v) => v,
++        Err(e) => return UpdateResult::Error(format!("Failed to parse response: {}", e)),
++    };
+ 
+-    let latest_version = tag.trim_start_matches('v');
++    let tag = match release.get("tag_name").and_then(|v| v.as_str()) {
++        Some(tag) if !tag.trim().is_empty() => tag.trim(),
++        _ => return UpdateResult::Error("Latest release has no version tag".into()),
++    };
++    let latest_version = tag.strip_prefix('v').unwrap_or(tag);
+ 
+-    if latest_version.is_empty() {
+-        return UpdateResult::NoUpdate;
++    if parse_version(latest_version).is_none() {
++        return UpdateResult::Error(format!("Unrecognized release version: {}", tag));
+     }
+ 
+-    let download_url = extract_asset_download_url(&body, asset_suffix).unwrap_or_else(|| {
+-        format!(
+-            "https://github.com/{}/releases/download/{}/savemyeyes{}",
+-            GITHUB_REPOSITORY, tag, asset_suffix
+-        )
+-    });
++    let url = release
++        .get("html_url")
++        .and_then(|v| v.as_str())
++        .unwrap_or(RELEASES_URL)
++        .to_string();
+ 
+     if version_newer(latest_version, current_version) {
+         UpdateResult::UpdateAvailable {
+             version: latest_version.to_string(),
+-            url: html_url,
+-            download_url,
++            url,
+         }
+     } else {
+         UpdateResult::NoUpdate
+     }
+ }
+ 
+-/// Extract the first asset download URL matching the given suffix from a GitHub release JSON
+-pub fn extract_asset_download_url(json: &str, suffix: &str) -> Option<String> {
+-    let release: serde_json::Value = serde_json::from_str(json).ok()?;
+-    release
+-        .get("assets")?
+-        .as_array()?
+-        .iter()
+-        .filter_map(|asset| asset.get("browser_download_url")?.as_str())
+-        .find(|url| url.ends_with(suffix))
+-        .map(str::to_owned)
+-}
+-
+-/// Extract a string value from JSON by key name (simple extraction, no full parser)
+-pub fn extract_json_string(json: &str, key: &str) -> Option<String> {
+-    let search = format!("\"{}\"", key);
+-    let pos = json.find(&search)?;
+-    let after_key = &json[pos + search.len()..];
+-    let after_colon = after_key.trim_start().strip_prefix(':')?;
+-    let after_colon = after_colon.trim_start();
+-    let after_quote = after_colon.strip_prefix('"')?;
+-    let end = after_quote.find('"')?;
+-    Some(after_quote[..end].to_string())
++/// Parse a dotted numeric version ("26.1", "v26.2.0") into its components.
++fn parse_version(version: &str) -> Option<Vec<u32>> {
++    let version = version.strip_prefix('v').unwrap_or(version);
++    if version.is_empty() {
++        return None;
++    }
++    version
++        .split('.')
++        .map(|part| part.parse::<u32>().ok())
++        .collect()
+ }
+ 
+-/// Returns true if `a` is newer than `b` (simple semver comparison)
++/// Returns true if `a` is newer than `b`. Missing components count as 0,
++/// so "26.1" and "26.1.0" are equal.
+ pub fn version_newer(a: &str, b: &str) -> bool {
+-    let parse =
+-        |v: &str| -> Vec<u32> { v.split('.').filter_map(|s| s.parse::<u32>().ok()).collect() };
+-    let va = parse(a);
+-    let vb = parse(b);
++    let (Some(va), Some(vb)) = (parse_version(a), parse_version(b)) else {
++        return false;
++    };
+     for i in 0..va.len().max(vb.len()) {
+         let ca = va.get(i).copied().unwrap_or(0);
+         let cb = vb.get(i).copied().unwrap_or(0);
+-        if ca > cb {
+-            return true;
+-        }
+-        if ca < cb {
+-            return false;
++        if ca != cb {
++            return ca > cb;
+         }
+     }
+     false
+ }
+ 
+-/// Download a file from a URL to a temp path. Returns the path on success.
+-pub fn download_to_temp(download_url: &str, filename: &str) -> Result<std::path::PathBuf, String> {
+-    let response = ureq::get(download_url)
+-        .set("User-Agent", "SaveMyEyes-Updater")
+-        .call()
+-        .map_err(|e| format!("Download failed: {}", e))?;
+-
+-    let temp_dir = std::env::temp_dir();
+-    let temp_path = temp_dir.join(filename);
+-
+-    let mut reader = response.into_reader();
+-    let mut file = std::fs::File::create(&temp_path)
+-        .map_err(|e| format!("Failed to create temp file: {}", e))?;
+-    std::io::copy(&mut reader, &mut file)
+-        .map_err(|e| format!("Failed to write update: {}", e))?;
+-
+-    Ok(temp_path)
+-}
+-
+-/// Check if the app was just updated (launched with --updated flag)
+-pub fn was_just_updated() -> bool {
+-    std::env::args().any(|a| a == "--updated")
+-}
+-
+-/// Open a URL in the default browser (cross-platform)
+-pub fn open_url(url: &str) {
+-    #[cfg(target_os = "windows")]
+-    {
+-        // On Windows, the windows/ crate provides its own open_url via ShellExecuteW.
+-        // This fallback uses cmd as a last resort.
+-        let _ = std::process::Command::new("cmd")
+-            .args(["/C", "start", "", url])
+-            .spawn();
+-    }
+-    #[cfg(target_os = "macos")]
+-    {
+-        let _ = std::process::Command::new("open").arg(url).spawn();
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn compares_versions() {
++        assert!(version_newer("26.2", "26.1.0"));
++        assert!(version_newer("v26.2", "26.1"));
++        assert!(version_newer("26.10", "26.9"));
++        assert!(version_newer("26.1.1", "26.1"));
++        assert!(!version_newer("26.1", "26.1.0"));
++        assert!(!version_newer("26.1.0", "26.1"));
++        assert!(!version_newer("26.1", "26.2"));
++        assert!(!version_newer("not-a-version", "26.1"));
+     }
+-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+-    {
+-        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
++
++    #[test]
++    fn display_version_drops_trailing_zero_patch() {
++        assert_eq!(display_version_of("26.1.0"), "26.1");
++        assert_eq!(display_version_of("26.1.1"), "26.1.1");
++        assert_eq!(display_version_of("26.1"), "26.1");
+     }
+ }
+-
+diff --git a/windows/Cargo.toml b/windows/Cargo.toml
+index 4d4680a..f449452 100644
+--- a/windows/Cargo.toml
++++ b/windows/Cargo.toml
+@@ -11,10 +11,6 @@ path = "src/main.rs"
+ 
+ [dependencies]
+ savemyeyes-shared = { path = "../shared" }
+-serde = { version = "1", features = ["derive"] }
+-serde_json = "1"
+-dirs = "5"
+-ureq = "2"
+ 
+ [dependencies.windows]
+ version = "0.61"
+diff --git a/windows/src/main.rs b/windows/src/main.rs
+index cb673fe..969ed38 100644
+--- a/windows/src/main.rs
++++ b/windows/src/main.rs
+@@ -24,12 +24,6 @@ fn main() {
+         return;
+     }
+ 
+-    // Clean up .old exe from a previous self-update
+-    updater::cleanup_old_exe();
+-
+-    // Check if we were just updated
+-    let just_updated = updater::was_just_updated();
+-
+     // Load config
+     let cfg = config::load_config();
+     let config = Arc::new(Mutex::new(cfg));
+@@ -54,37 +48,6 @@ fn main() {
+     // Show and focus main window on startup
+     ui::show_window(hwnd);
+ 
+-    // Show "just updated" toast if relaunched after self-update
+-    if just_updated {
+-        ui::show_toast(hwnd, &format!("Updated to v{} successfully!", updater::APP_VERSION));
+-    }
+-
+-    // Auto-check for updates in background (silent, after 5 seconds)
+-    {
+-        let config_clone = config.clone();
+-        std::thread::spawn(move || {
+-            std::thread::sleep(std::time::Duration::from_secs(5));
+-            let auto_update = config_clone.lock().unwrap().auto_update;
+-            if auto_update {
+-                let result = updater::check_for_update(updater::APP_VERSION);
+-                if let updater::UpdateResult::UpdateAvailable { version, download_url, .. } = result {
+-                    // Ask user if they want to auto-download
+-                    if updater::prompt_update_dialog(&version) {
+-                        match updater::download_update(&download_url) {
+-                            Ok(path) => {
+-                                let _ = updater::apply_update_and_relaunch(&path);
+-                            }
+-                            Err(_e) => {
+-                                // Fallback: open releases page in browser
+-                                updater::open_url(updater::RELEASES_URL);
+-                            }
+-                        }
+-                    }
+-                }
+-            }
+-        });
+-    }
+-
+     // Win32 message loop
+     unsafe {
+         let mut msg = MSG::default();
+diff --git a/windows/src/ui/controls.rs b/windows/src/ui/controls.rs
+index 7c0c16e..23cbb59 100644
+--- a/windows/src/ui/controls.rs
++++ b/windows/src/ui/controls.rs
+@@ -102,7 +102,6 @@ pub struct UiState {
+ 
+     // Settings tab
+     pub autostart_toggle: ToggleState,
+-    pub auto_update_toggle: ToggleState,
+     pub check_update_btn: ButtonState,
+     pub update_status_text: String,
+ 
+@@ -134,7 +133,6 @@ impl UiState {
+             monitor_count: 0,
+ 
+             autostart_toggle: ToggleState::new(false),
+-            auto_update_toggle: ToggleState::new(true),
+             check_update_btn: ButtonState::new("Check Now"),
+             update_status_text: String::new(),
+ 
+diff --git a/windows/src/ui/mod.rs b/windows/src/ui/mod.rs
+index 88448b9..c173c2c 100644
+--- a/windows/src/ui/mod.rs
++++ b/windows/src/ui/mod.rs
+@@ -20,6 +20,23 @@ const CLASS_NAME: &str = "SaveMyEyesSettingsWnd\0";
+ const TOAST_TIMER_ID: usize = 100;
+ const STATUS_CLEAR_TIMER_ID: usize = 101;
+ 
++/// Status text from the finished update check, read by the WM_APP + 10 handler.
++static PENDING_UPDATE_STATUS: Mutex<Option<String>> = Mutex::new(None);
++
++/// Hand an update-check result (0 = latest, 1 = update available, 2 = failed)
++/// and its status text back to the UI thread.
++fn post_update_result(hwnd_val: isize, code: usize, status: String) {
++    *PENDING_UPDATE_STATUS.lock().unwrap() = Some(status);
++    unsafe {
++        let _ = PostMessageW(
++            Some(HWND(hwnd_val as *mut _)),
++            WM_APP + 10,
++            WPARAM(code),
++            LPARAM(0),
++        );
++    }
++}
++
+ /// Shared state pointer stored in GWLP_USERDATA
+ struct WndState {
+     ui: UiState,
+@@ -96,7 +113,6 @@ pub fn create_window(config: Arc<Mutex<AppConfig>>) -> HWND {
+             ui.slider.value = (cfg.opacity * 100.0).round() as i32;
+             ui.enabled_toggle.checked = cfg.is_enabled;
+             ui.autostart_toggle.checked = cfg.launch_on_login;
+-            ui.auto_update_toggle.checked = cfg.auto_update;
+             ui.multi_monitor_toggle.checked = cfg.multi_monitor;
+             ui.multi_monitor_enabled = cfg.multi_monitor;
+             // Initialize per-monitor sliders
+@@ -133,13 +149,6 @@ pub fn show_window(hwnd: HWND) {
+     }
+ }
+ 
+-/// Hide the settings window
+-pub fn hide_window(hwnd: HWND) {
+-    unsafe {
+-        let _ = ShowWindow(hwnd, SW_HIDE);
+-    }
+-}
+-
+ /// Trigger a repaint
+ pub fn invalidate(hwnd: HWND) {
+     unsafe {
+@@ -332,27 +341,6 @@ unsafe extern "system" fn wnd_proc(
+                     return LRESULT(0);
+                 }
+ 
+-                // Auto-update toggle
+-                if point_in_rect(x, y, &state.ui.auto_update_toggle.rect) {
+-                    state.ui.auto_update_toggle.checked = !state.ui.auto_update_toggle.checked;
+-                    let enabled = state.ui.auto_update_toggle.checked;
+-                    {
+-                        let mut cfg = state.config.lock().unwrap();
+-                        cfg.auto_update = enabled;
+-                        config::save_config(&cfg);
+-                    }
+-                    show_toast(
+-                        hwnd,
+-                        if enabled {
+-                            "Auto-update enabled"
+-                        } else {
+-                            "Auto-update disabled"
+-                        },
+-                    );
+-                    invalidate(hwnd);
+-                    return LRESULT(0);
+-                }
+-
+                 // Multi-monitor toggle
+                 if point_in_rect(x, y, &state.ui.multi_monitor_toggle.rect) {
+                     state.ui.multi_monitor_toggle.checked = !state.ui.multi_monitor_toggle.checked;
+@@ -407,72 +395,33 @@ unsafe extern "system" fn wnd_proc(
+                     state.ui.update_status_text = "Checking...".into();
+                     invalidate(hwnd);
+ 
+-                    // Run update check in background thread
++                    // Run the manual update check in a background thread.
++                    // It only reports the result; nothing is downloaded.
+                     let hwnd_val = hwnd.0 as isize;
+-                    std::thread::spawn(move || {
+-                        let result = updater::check_for_update(updater::APP_VERSION);
+-                        match result {
+-                            updater::UpdateResult::UpdateAvailable { version, download_url, .. } => {
+-                                // Ask user if they want to auto-download
+-                                if updater::prompt_update_dialog(&version) {
+-                                    // Signal "downloading" to UI
+-                                    unsafe {
+-                                        let _ = PostMessageW(
+-                                            Some(HWND(hwnd_val as *mut _)),
+-                                            WM_APP + 10,
+-                                            WPARAM(3), // 3 = downloading
+-                                            LPARAM(0),
+-                                        );
+-                                    }
+-                                    match updater::download_update(&download_url) {
+-                                        Ok(path) => {
+-                                            let _ = updater::apply_update_and_relaunch(&path);
+-                                        }
+-                                        Err(_e) => {
+-                                            // Fallback: open releases page
+-                                            updater::open_url(updater::RELEASES_URL);
+-                                            unsafe {
+-                                                let _ = PostMessageW(
+-                                                    Some(HWND(hwnd_val as *mut _)),
+-                                                    WM_APP + 10,
+-                                                    WPARAM(4), // 4 = download failed
+-                                                    LPARAM(0),
+-                                                );
+-                                            }
+-                                        }
+-                                    }
+-                                } else {
+-                                    // User declined
+-                                    unsafe {
+-                                        let _ = PostMessageW(
+-                                            Some(HWND(hwnd_val as *mut _)),
+-                                            WM_APP + 10,
+-                                            WPARAM(0),
+-                                            LPARAM(0),
+-                                        );
+-                                    }
+-                                }
+-                            }
+-                            updater::UpdateResult::NoUpdate => {
+-                                unsafe {
+-                                    let _ = PostMessageW(
+-                                        Some(HWND(hwnd_val as *mut _)),
+-                                        WM_APP + 10,
+-                                        WPARAM(0),
+-                                        LPARAM(0),
+-                                    );
+-                                }
+-                            }
+-                            updater::UpdateResult::Error(_) => {
+-                                unsafe {
+-                                    let _ = PostMessageW(
+-                                        Some(HWND(hwnd_val as *mut _)),
+-                                        WM_APP + 10,
+-                                        WPARAM(2),
+-                                        LPARAM(0),
+-                                    );
+-                                }
++                    std::thread::spawn(move || match updater::check_for_update() {
++                        updater::UpdateResult::UpdateAvailable { version, url } => {
++                            let status = format!(
++                                "New version available: v{}",
++                                updater::display_version_of(&version)
++                            );
++                            if updater::prompt_open_releases_dialog(&version) {
++                                updater::open_url(&url);
+                             }
++                            post_update_result(hwnd_val, 1, status);
++                        }
++                        updater::UpdateResult::NoUpdate => {
++                            post_update_result(
++                                hwnd_val,
++                                0,
++                                "You're on the latest version.".into(),
++                            );
++                        }
++                        updater::UpdateResult::Error(_) => {
++                            post_update_result(
++                                hwnd_val,
++                                2,
++                                "Could not check for updates.".into(),
++                            );
+                         }
+                     });
+                     return LRESULT(0);
+@@ -646,28 +595,13 @@ unsafe extern "system" fn wnd_proc(
+             if !WND_STATE.is_null() {
+                 let state = &mut *WND_STATE;
+                 state.ui.check_update_btn.disabled = false;
++                if let Some(status) = PENDING_UPDATE_STATUS.lock().unwrap().take() {
++                    state.ui.update_status_text = status;
++                }
+                 match wparam.0 {
+-                    0 => {
+-                        state.ui.update_status_text = "You're on the latest version!".into();
+-                        show_toast(hwnd, "No updates available");
+-                    }
+-                    1 => {
+-                        state.ui.update_status_text = "Opening download page...".into();
+-                        show_toast(hwnd, "Update available!");
+-                    }
+-                    2 => {
+-                        state.ui.update_status_text = "Update check failed".into();
+-                        show_toast(hwnd, "Update check failed");
+-                    }
+-                    3 => {
+-                        state.ui.check_update_btn.disabled = true;
+-                        state.ui.update_status_text = "Downloading update...".into();
+-                        show_toast(hwnd, "Downloading update...");
+-                    }
+-                    4 => {
+-                        state.ui.update_status_text = "Download failed, opened releases page".into();
+-                        show_toast(hwnd, "Download failed");
+-                    }
++                    0 => show_toast(hwnd, "No updates available"),
++                    1 => show_toast(hwnd, "Update available!"),
++                    2 => show_toast(hwnd, "Update check failed"),
+                     _ => {}
+                 }
+                 invalidate(hwnd);
+diff --git a/windows/src/ui/painting.rs b/windows/src/ui/painting.rs
+index 7189565..0507e2f 100644
+--- a/windows/src/ui/painting.rs
++++ b/windows/src/ui/painting.rs
+@@ -700,7 +700,7 @@ fn draw_settings_tab(hdc: HDC, y: i32, state: &mut UiState, fonts: &Fonts) {
+         left: x,
+         top: card2_top,
+         right: x + CONTENT_WIDTH,
+-        bottom: card2_top + 130,
++        bottom: card2_top + 96,
+     };
+     draw_rounded_rect(hdc, &card2, CARD_RADIUS, CLR_BACKGROUND, CLR_BORDER);
+ 
+@@ -714,7 +714,7 @@ fn draw_settings_tab(hdc: HDC, y: i32, state: &mut UiState, fonts: &Fonts) {
+     );
+ 
+     // Show current version in tiny text next to "Updates" heading
+-    let version_text = format!("v{}", updater::APP_VERSION);
++    let version_text = format!("v{}", updater::display_version());
+     draw_text_simple(
+         hdc,
+         &version_text,
+@@ -723,52 +723,18 @@ fn draw_settings_tab(hdc: HDC, y: i32, state: &mut UiState, fonts: &Fonts) {
+         CLR_MUTED_FG,
+         fonts.xxs,
+     );
+-    draw_text_simple(
+-        hdc,
+-        "Auto-Update",
+-        inner_x,
+-        card2_top + 38,
+-        CLR_FOREGROUND,
+-        fonts.small_bold,
+-    );
+-    draw_text_simple(
+-        hdc,
+-        "Automatically download and install updates",
+-        inner_x,
+-        card2_top + 54,
+-        CLR_MUTED_FG,
+-        fonts.xs,
+-    );
+-    state.auto_update_toggle.rect = draw_toggle(
+-        hdc,
+-        toggle_x,
+-        card2_top + 42,
+-        state.auto_update_toggle.checked,
+-    );
+-
+-    // Divider
+-    let div_y = card2_top + 74;
+-    unsafe {
+-        let pen = CreatePen(PS_SOLID, 1, CLR_BORDER);
+-        let old = SelectObject(hdc, HGDIOBJ::from(pen));
+-        let _ = MoveToEx(hdc, inner_x, div_y, None);
+-        let _ = LineTo(hdc, inner_right, div_y);
+-        SelectObject(hdc, old);
+-        let _ = DeleteObject(HGDIOBJ::from(pen));
+-    }
+-
+     draw_text_simple(
+         hdc,
+         "Check for Updates",
+         inner_x,
+-        div_y + 12,
++        card2_top + 40,
+         CLR_FOREGROUND,
+         fonts.small_bold,
+     );
+ 
+     if !state.update_status_text.is_empty() {
+         let s = state.update_status_text.clone();
+-        draw_text_simple(hdc, &s, inner_x, div_y + 28, CLR_BRAND, fonts.xs);
++        draw_text_simple(hdc, &s, inner_x, card2_top + 58, CLR_BRAND, fonts.xs);
+     }
+ 
+     // Button
+@@ -777,7 +743,7 @@ fn draw_settings_tab(hdc: HDC, y: i32, state: &mut UiState, fonts: &Fonts) {
+     let btn_w = bw + 28;
+     let btn_h = bh + 12;
+     let btn_x = inner_right - btn_w;
+-    let btn_y = div_y + 10;
++    let btn_y = card2_top + 38;
+     let btn_rect = RECT {
+         left: btn_x,
+         top: btn_y,
+diff --git a/windows/src/updater.rs b/windows/src/updater.rs
+index e1d7eb2..d2ec5a1 100644
+--- a/windows/src/updater.rs
++++ b/windows/src/updater.rs
+@@ -1,15 +1,14 @@
+-// Windows-specific update logic, delegates to shared crate for core check
++// Windows update check: reports whether a newer GitHub Release exists.
++// Nothing is downloaded or installed automatically.
+ 
+-// Re-export shared constants and types
+-pub use savemyeyes_shared::updater::{APP_VERSION, RELEASES_URL};
+-pub use savemyeyes_shared::updater::UpdateResult;
++pub use savemyeyes_shared::updater::{display_version, display_version_of, UpdateResult};
+ 
+-/// Check for updates (looks for .exe assets)
+-pub fn check_for_update(current_version: &str) -> UpdateResult {
+-    savemyeyes_shared::updater::check_for_update(current_version, ".exe")
++/// Check GitHub Releases for a newer version (background thread only).
++pub fn check_for_update() -> UpdateResult {
++    savemyeyes_shared::updater::check_for_update()
+ }
+ 
+-/// Open a URL in the default browser (Win32 ShellExecuteW)
++/// Open a URL in the default browser (Win32 ShellExecuteW).
+ pub fn open_url(url: &str) {
+     let url_wide: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+     let verb: Vec<u16> = "open\0".encode_utf16().collect();
+@@ -25,62 +24,22 @@ pub fn open_url(url: &str) {
+     }
+ }
+ 
+-/// Download the update .exe to a temp file.
+-pub fn download_update(download_url: &str) -> Result<std::path::PathBuf, String> {
+-    savemyeyes_shared::updater::download_to_temp(download_url, "savemyeyes_update.exe")
+-}
+-
+-/// Replace the current exe with the downloaded update and relaunch.
+-pub fn apply_update_and_relaunch(downloaded_path: &std::path::Path) -> Result<(), String> {
+-    let current_exe = std::env::current_exe()
+-        .map_err(|e| format!("Cannot determine current exe path: {}", e))?;
+-
+-    let old_path = current_exe.with_extension("exe.old");
+-
+-    let _ = std::fs::remove_file(&old_path);
+-
+-    std::fs::rename(&current_exe, &old_path)
+-        .map_err(|e| format!("Failed to rename current exe: {}", e))?;
+-
+-    std::fs::copy(downloaded_path, &current_exe)
+-        .map_err(|e| {
+-            let _ = std::fs::rename(&old_path, &current_exe);
+-            format!("Failed to copy new exe: {}", e)
+-        })?;
+-
+-    let _ = std::fs::remove_file(downloaded_path);
+-
+-    let _ = std::process::Command::new(&current_exe)
+-        .arg("--updated")
+-        .spawn();
+-
+-    std::process::exit(0);
+-}
+-
+-/// Check if the app was just updated (launched with --updated flag)
+-pub fn was_just_updated() -> bool {
+-    savemyeyes_shared::updater::was_just_updated()
+-}
+-
+-/// Clean up the .old file from a previous update
+-pub fn cleanup_old_exe() {
+-    if let Ok(current) = std::env::current_exe() {
+-        let old_path = current.with_extension("exe.old");
+-        let _ = std::fs::remove_file(old_path);
+-    }
+-}
+-
+-/// Show a Win32 Yes/No message box asking the user to update.
+-pub fn prompt_update_dialog(new_version: &str) -> bool {
++/// Ask whether to open the GitHub Releases page for the new version.
++pub fn prompt_open_releases_dialog(new_version: &str) -> bool {
+     use windows::core::PCWSTR;
+-    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_ICONINFORMATION, MB_YESNO};
++    use windows::Win32::UI::WindowsAndMessaging::{
++        MessageBoxW, IDYES, MB_ICONINFORMATION, MB_YESNO,
++    };
+ 
+     let message = format!(
+-        "A new version (v{}) of SaveMyEyes is available!\n\nWould you like to download and install it now?\n\nThe app will restart automatically after updating.",
+-        new_version
++        "A new version (v{}) of SaveMyEyes is available.\n\nOpen the GitHub Releases page in your browser?",
++        display_version_of(new_version)
+     );
+     let msg_wide: Vec<u16> = message.encode_utf16().chain(std::iter::once(0)).collect();
+-    let title_wide: Vec<u16> = "SaveMyEyes Update".encode_utf16().chain(std::iter::once(0)).collect();
++    let title_wide: Vec<u16> = "SaveMyEyes Update"
++        .encode_utf16()
++        .chain(std::iter::once(0))
++        .collect();
+ 
+     unsafe {
+         let result = MessageBoxW(

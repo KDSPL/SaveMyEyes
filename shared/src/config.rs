@@ -17,8 +17,6 @@ pub struct AppConfig {
     pub hotkey_toggle: String,
     pub hotkey_increase: String,
     pub hotkey_decrease: String,
-    #[serde(default = "default_auto_update")]
-    pub auto_update: bool,
     /// Multi-monitor independent brightness control
     #[serde(default)]
     pub multi_monitor: bool,
@@ -28,10 +26,6 @@ pub struct AppConfig {
     /// Per-display opacity keyed by display name (for persistence across reconnects)
     #[serde(default)]
     pub per_display_opacity: HashMap<String, f32>,
-}
-
-fn default_auto_update() -> bool {
-    true
 }
 
 fn default_last_opacity() -> f32 {
@@ -49,7 +43,6 @@ impl Default for AppConfig {
             hotkey_toggle: "Ctrl+Alt+End".into(),
             hotkey_increase: "Ctrl+Alt+Up".into(),
             hotkey_decrease: "Ctrl+Alt+Down".into(),
-            auto_update: true,
             multi_monitor: false,
             per_monitor_opacity: HashMap::new(),
             per_display_opacity: HashMap::new(),

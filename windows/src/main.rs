@@ -24,12 +24,6 @@ fn main() {
         return;
     }
 
-    // Clean up .old exe from a previous self-update
-    updater::cleanup_old_exe();
-
-    // Check if we were just updated
-    let just_updated = updater::was_just_updated();
-
     // Load config
     let cfg = config::load_config();
     let config = Arc::new(Mutex::new(cfg));
@@ -53,37 +47,6 @@ fn main() {
 
     // Show and focus main window on startup
     ui::show_window(hwnd);
-
-    // Show "just updated" toast if relaunched after self-update
-    if just_updated {
-        ui::show_toast(hwnd, &format!("Updated to v{} successfully!", updater::APP_VERSION));
-    }
-
-    // Auto-check for updates in background (silent, after 5 seconds)
-    {
-        let config_clone = config.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(5));
-            let auto_update = config_clone.lock().unwrap().auto_update;
-            if auto_update {
-                let result = updater::check_for_update(updater::APP_VERSION);
-                if let updater::UpdateResult::UpdateAvailable { version, download_url, .. } = result {
-                    // Ask user if they want to auto-download
-                    if updater::prompt_update_dialog(&version) {
-                        match updater::download_update(&download_url) {
-                            Ok(path) => {
-                                let _ = updater::apply_update_and_relaunch(&path);
-                            }
-                            Err(_e) => {
-                                // Fallback: open releases page in browser
-                                updater::open_url("https://github.com/KDSPL/savemyeyes/releases");
-                            }
-                        }
-                    }
-                }
-            }
-        });
-    }
 
     // Win32 message loop
     unsafe {

@@ -20,6 +20,23 @@ const CLASS_NAME: &str = "SaveMyEyesSettingsWnd\0";
 const TOAST_TIMER_ID: usize = 100;
 const STATUS_CLEAR_TIMER_ID: usize = 101;
 
+/// Status text from the finished update check, read by the WM_APP + 10 handler.
+static PENDING_UPDATE_STATUS: Mutex<Option<String>> = Mutex::new(None);
+
+/// Hand an update-check result (0 = latest, 1 = update available, 2 = failed)
+/// and its status text back to the UI thread.
+fn post_update_result(hwnd_val: isize, code: usize, status: String) {
+    *PENDING_UPDATE_STATUS.lock().unwrap() = Some(status);
+    unsafe {
+        let _ = PostMessageW(
+            Some(HWND(hwnd_val as *mut _)),
+            WM_APP + 10,
+            WPARAM(code),
+            LPARAM(0),
+        );
+    }
+}
+
 /// Shared state pointer stored in GWLP_USERDATA
 struct WndState {
     ui: UiState,
@@ -96,7 +113,6 @@ pub fn create_window(config: Arc<Mutex<AppConfig>>) -> HWND {
             ui.slider.value = (cfg.opacity * 100.0).round() as i32;
             ui.enabled_toggle.checked = cfg.is_enabled;
             ui.autostart_toggle.checked = cfg.launch_on_login;
-            ui.auto_update_toggle.checked = cfg.auto_update;
             ui.multi_monitor_toggle.checked = cfg.multi_monitor;
             ui.multi_monitor_enabled = cfg.multi_monitor;
             // Initialize per-monitor sliders
@@ -130,13 +146,6 @@ pub fn show_window(hwnd: HWND) {
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
-    }
-}
-
-/// Hide the settings window
-pub fn hide_window(hwnd: HWND) {
-    unsafe {
-        let _ = ShowWindow(hwnd, SW_HIDE);
     }
 }
 
@@ -332,27 +341,6 @@ unsafe extern "system" fn wnd_proc(
                     return LRESULT(0);
                 }
 
-                // Auto-update toggle
-                if point_in_rect(x, y, &state.ui.auto_update_toggle.rect) {
-                    state.ui.auto_update_toggle.checked = !state.ui.auto_update_toggle.checked;
-                    let enabled = state.ui.auto_update_toggle.checked;
-                    {
-                        let mut cfg = state.config.lock().unwrap();
-                        cfg.auto_update = enabled;
-                        config::save_config(&cfg);
-                    }
-                    show_toast(
-                        hwnd,
-                        if enabled {
-                            "Auto-update enabled"
-                        } else {
-                            "Auto-update disabled"
-                        },
-                    );
-                    invalidate(hwnd);
-                    return LRESULT(0);
-                }
-
                 // Multi-monitor toggle
                 if point_in_rect(x, y, &state.ui.multi_monitor_toggle.rect) {
                     state.ui.multi_monitor_toggle.checked = !state.ui.multi_monitor_toggle.checked;
@@ -407,72 +395,33 @@ unsafe extern "system" fn wnd_proc(
                     state.ui.update_status_text = "Checking...".into();
                     invalidate(hwnd);
 
-                    // Run update check in background thread
+                    // Run the manual update check in a background thread.
+                    // It only reports the result; nothing is downloaded.
                     let hwnd_val = hwnd.0 as isize;
-                    std::thread::spawn(move || {
-                        let result = updater::check_for_update(updater::APP_VERSION);
-                        match result {
-                            updater::UpdateResult::UpdateAvailable { version, download_url, .. } => {
-                                // Ask user if they want to auto-download
-                                if updater::prompt_update_dialog(&version) {
-                                    // Signal "downloading" to UI
-                                    unsafe {
-                                        let _ = PostMessageW(
-                                            Some(HWND(hwnd_val as *mut _)),
-                                            WM_APP + 10,
-                                            WPARAM(3), // 3 = downloading
-                                            LPARAM(0),
-                                        );
-                                    }
-                                    match updater::download_update(&download_url) {
-                                        Ok(path) => {
-                                            let _ = updater::apply_update_and_relaunch(&path);
-                                        }
-                                        Err(_e) => {
-                                            // Fallback: open releases page
-                                            updater::open_url("https://github.com/KDSPL/savemyeyes/releases");
-                                            unsafe {
-                                                let _ = PostMessageW(
-                                                    Some(HWND(hwnd_val as *mut _)),
-                                                    WM_APP + 10,
-                                                    WPARAM(4), // 4 = download failed
-                                                    LPARAM(0),
-                                                );
-                                            }
-                                        }
-                                    }
-                                } else {
-                                    // User declined
-                                    unsafe {
-                                        let _ = PostMessageW(
-                                            Some(HWND(hwnd_val as *mut _)),
-                                            WM_APP + 10,
-                                            WPARAM(0),
-                                            LPARAM(0),
-                                        );
-                                    }
-                                }
+                    std::thread::spawn(move || match updater::check_for_update() {
+                        updater::UpdateResult::UpdateAvailable { version, url } => {
+                            let status = format!(
+                                "New version available: v{}",
+                                updater::display_version_of(&version)
+                            );
+                            if updater::prompt_open_releases_dialog(&version) {
+                                updater::open_url(&url);
                             }
-                            updater::UpdateResult::NoUpdate => {
-                                unsafe {
-                                    let _ = PostMessageW(
-                                        Some(HWND(hwnd_val as *mut _)),
-                                        WM_APP + 10,
-                                        WPARAM(0),
-                                        LPARAM(0),
-                                    );
-                                }
-                            }
-                            updater::UpdateResult::Error(_) => {
-                                unsafe {
-                                    let _ = PostMessageW(
-                                        Some(HWND(hwnd_val as *mut _)),
-                                        WM_APP + 10,
-                                        WPARAM(2),
-                                        LPARAM(0),
-                                    );
-                                }
-                            }
+                            post_update_result(hwnd_val, 1, status);
+                        }
+                        updater::UpdateResult::NoUpdate => {
+                            post_update_result(
+                                hwnd_val,
+                                0,
+                                "You're on the latest version.".into(),
+                            );
+                        }
+                        updater::UpdateResult::Error(_) => {
+                            post_update_result(
+                                hwnd_val,
+                                2,
+                                "Could not check for updates.".into(),
+                            );
                         }
                     });
                     return LRESULT(0);
@@ -646,28 +595,13 @@ unsafe extern "system" fn wnd_proc(
             if !WND_STATE.is_null() {
                 let state = &mut *WND_STATE;
                 state.ui.check_update_btn.disabled = false;
+                if let Some(status) = PENDING_UPDATE_STATUS.lock().unwrap().take() {
+                    state.ui.update_status_text = status;
+                }
                 match wparam.0 {
-                    0 => {
-                        state.ui.update_status_text = "You're on the latest version!".into();
-                        show_toast(hwnd, "No updates available");
-                    }
-                    1 => {
-                        state.ui.update_status_text = "Opening download page...".into();
-                        show_toast(hwnd, "Update available!");
-                    }
-                    2 => {
-                        state.ui.update_status_text = "Update check failed".into();
-                        show_toast(hwnd, "Update check failed");
-                    }
-                    3 => {
-                        state.ui.check_update_btn.disabled = true;
-                        state.ui.update_status_text = "Downloading update...".into();
-                        show_toast(hwnd, "Downloading update...");
-                    }
-                    4 => {
-                        state.ui.update_status_text = "Download failed, opened releases page".into();
-                        show_toast(hwnd, "Download failed");
-                    }
+                    0 => show_toast(hwnd, "No updates available"),
+                    1 => show_toast(hwnd, "Update available!"),
+                    2 => show_toast(hwnd, "Update check failed"),
                     _ => {}
                 }
                 invalidate(hwnd);

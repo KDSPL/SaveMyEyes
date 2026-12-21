@@ -1,9 +1,9 @@
-[workspace]
+﻿[workspace]
 members = ["shared", "windows", "macos"]
 resolver = "2"
 
 [workspace.package]
-version = "0.9.5"
+version = "26.1.0"
 authors = ["KraftPixel"]
 edition = "2021"
 
@@ -11,3 +11,4 @@ edition = "2021"
 opt-level = "s"
 lto = true
 strip = true
+

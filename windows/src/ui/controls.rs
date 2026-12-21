@@ -102,7 +102,6 @@ pub struct UiState {
 
     // Settings tab
     pub autostart_toggle: ToggleState,
-    pub auto_update_toggle: ToggleState,
     pub check_update_btn: ButtonState,
     pub update_status_text: String,
 
@@ -134,7 +133,6 @@ impl UiState {
             monitor_count: 0,
 
             autostart_toggle: ToggleState::new(false),
-            auto_update_toggle: ToggleState::new(true),
             check_update_btn: ButtonState::new("Check Now"),
             update_status_text: String::new(),
 

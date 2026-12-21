@@ -1,57 +1,70 @@
-// HTTP-based update checker against GitHub releases (platform-agnostic)
+// Manual update check against GitHub Releases (platform-agnostic).
+//
+// This only reports whether a newer release exists. It never downloads
+// or installs anything; the user gets new versions from the Releases page.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 static CHECKING: AtomicBool = AtomicBool::new(false);
 
-/// Application version — single source of truth
-pub const APP_VERSION: &str = "0.9.5";
+/// GitHub repository used for update checks.
+pub const GITHUB_REPOSITORY: &str = "kimchi5005/SaveMyEyes";
+pub const RELEASES_URL: &str = "https://github.com/kimchi5005/SaveMyEyes/releases";
+const LATEST_RELEASE_API_URL: &str =
+    "https://api.github.com/repos/kimchi5005/SaveMyEyes/releases/latest";
+
+/// Application version, taken from the workspace package version in the
+/// root Cargo.toml (e.g. "26.1.0"). Change the version there only; the
+/// UI display and this update check both follow it.
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Version as shown in the UI: "26.1.0" is displayed as "26.1".
+pub fn display_version() -> &'static str {
+    display_version_of(APP_VERSION)
+}
+
+/// Display form of a version: a trailing ".0" patch component is dropped,
+/// so "26.2.0" shows as "26.2" while "26.2.1" stays "26.2.1".
+pub fn display_version_of(version: &str) -> &str {
+    version.strip_suffix(".0").unwrap_or(version)
+}
 
 #[derive(Debug)]
 pub enum UpdateResult {
+    /// The latest release is not newer than the running version.
     NoUpdate,
-    UpdateAvailable {
-        version: String,
-        #[allow(dead_code)]
-        url: String,
-        download_url: String,
-    },
-    #[allow(dead_code)]
+    /// A newer release exists. `url` is its GitHub Releases page.
+    UpdateAvailable { version: String, url: String },
+    /// The check could not be completed (offline, no release yet, ...).
     Error(String),
 }
 
-/// Check for updates by fetching the latest release info from GitHub.
-/// `asset_suffix` should be ".exe" on Windows, ".dmg" on macOS, etc.
+/// Check GitHub Releases for a newer version than the running one.
 /// This runs synchronously — call from a background thread.
-pub fn check_for_update(current_version: &str, asset_suffix: &str) -> UpdateResult {
+pub fn check_for_update() -> UpdateResult {
     if CHECKING.swap(true, Ordering::SeqCst) {
         return UpdateResult::Error("Already checking".into());
     }
 
-    let result = do_check(current_version, asset_suffix);
+    let result = do_check(APP_VERSION);
     CHECKING.store(false, Ordering::SeqCst);
     result
 }
 
-fn do_check(current_version: &str, asset_suffix: &str) -> UpdateResult {
-    let url = "https://api.github.com/repos/KDSPL/savemyeyes/releases/latest";
-
-    let response = match ureq::get(url)
-        .set("User-Agent", "SaveMyEyes-Updater")
-        .set("Accept", "application/json")
+fn do_check(current_version: &str) -> UpdateResult {
+    let agent = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(10))
+        .build();
+    let response = match agent
+        .get(LATEST_RELEASE_API_URL)
+        .set("User-Agent", &format!("SaveMyEyes/{}", APP_VERSION))
+        .set("Accept", "application/vnd.github+json")
         .call()
     {
         Ok(r) => r,
-        Err(e) => {
-            let err_str = e.to_string();
-            if err_str.contains("404")
-                || err_str.contains("network")
-                || err_str.contains("connect")
-            {
-                return UpdateResult::NoUpdate;
-            }
-            return UpdateResult::Error(format!("Request failed: {}", err_str));
-        }
+        // Includes 404 when the repository has no published release yet.
+        Err(e) => return UpdateResult::Error(format!("Request failed: {}", e)),
     };
 
     let body = match response.into_string() {
@@ -59,129 +72,85 @@ fn do_check(current_version: &str, asset_suffix: &str) -> UpdateResult {
         Err(e) => return UpdateResult::Error(format!("Failed to read response: {}", e)),
     };
 
-    let tag = extract_json_string(&body, "tag_name").unwrap_or_default();
-    let html_url = extract_json_string(&body, "html_url")
-        .unwrap_or_else(|| "https://github.com/KDSPL/savemyeyes/releases".into());
+    let release: serde_json::Value = match serde_json::from_str(&body) {
+        Ok(v) => v,
+        Err(e) => return UpdateResult::Error(format!("Failed to parse response: {}", e)),
+    };
 
-    let latest_version = tag.trim_start_matches('v');
+    let tag = match release.get("tag_name").and_then(|v| v.as_str()) {
+        Some(tag) if !tag.trim().is_empty() => tag.trim(),
+        _ => return UpdateResult::Error("Latest release has no version tag".into()),
+    };
+    let latest_version = tag.strip_prefix('v').unwrap_or(tag);
 
-    if latest_version.is_empty() {
-        return UpdateResult::NoUpdate;
+    if parse_version(latest_version).is_none() {
+        return UpdateResult::Error(format!("Unrecognized release version: {}", tag));
     }
 
-    let download_url = extract_asset_download_url(&body, asset_suffix).unwrap_or_else(|| {
-        format!(
-            "https://github.com/KDSPL/savemyeyes/releases/download/{}/savemyeyes{}",
-            tag, asset_suffix
-        )
-    });
+    let url = release
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .unwrap_or(RELEASES_URL)
+        .to_string();
 
     if version_newer(latest_version, current_version) {
         UpdateResult::UpdateAvailable {
             version: latest_version.to_string(),
-            url: html_url,
-            download_url,
+            url,
         }
     } else {
         UpdateResult::NoUpdate
     }
 }
 
-/// Extract the first asset download URL matching the given suffix from a GitHub release JSON
-pub fn extract_asset_download_url(json: &str, suffix: &str) -> Option<String> {
-    let marker = "browser_download_url";
-    let mut search_from = 0;
-    while let Some(pos) = json[search_from..].find(marker) {
-        let abs_pos = search_from + pos;
-        let after_key = &json[abs_pos + marker.len()..];
-        let after_colon = after_key.trim_start().strip_prefix('"')?;
-        let colon_stripped = after_colon.trim_start().strip_prefix(':')?;
-        let val_start = colon_stripped.trim_start().strip_prefix('"');
-
-        if let Some(val) = val_start {
-            if let Some(end) = val.find('"') {
-                let url = &val[..end];
-                if url.ends_with(suffix) {
-                    return Some(url.to_string());
-                }
-            }
-        }
-        search_from = abs_pos + marker.len();
+/// Parse a dotted numeric version ("26.1", "v26.2.0") into its components.
+fn parse_version(version: &str) -> Option<Vec<u32>> {
+    let version = version.strip_prefix('v').unwrap_or(version);
+    if version.is_empty() {
+        return None;
     }
-    None
+    version
+        .split('.')
+        .map(|part| part.parse::<u32>().ok())
+        .collect()
 }
 
-/// Extract a string value from JSON by key name (simple extraction, no full parser)
-pub fn extract_json_string(json: &str, key: &str) -> Option<String> {
-    let search = format!("\"{}\"", key);
-    let pos = json.find(&search)?;
-    let after_key = &json[pos + search.len()..];
-    let after_colon = after_key.trim_start().strip_prefix(':')?;
-    let after_colon = after_colon.trim_start();
-    let after_quote = after_colon.strip_prefix('"')?;
-    let end = after_quote.find('"')?;
-    Some(after_quote[..end].to_string())
-}
-
-/// Returns true if `a` is newer than `b` (simple semver comparison)
+/// Returns true if `a` is newer than `b`. Missing components count as 0,
+/// so "26.1" and "26.1.0" are equal.
 pub fn version_newer(a: &str, b: &str) -> bool {
-    let parse =
-        |v: &str| -> Vec<u32> { v.split('.').filter_map(|s| s.parse::<u32>().ok()).collect() };
-    let va = parse(a);
-    let vb = parse(b);
+    let (Some(va), Some(vb)) = (parse_version(a), parse_version(b)) else {
+        return false;
+    };
     for i in 0..va.len().max(vb.len()) {
         let ca = va.get(i).copied().unwrap_or(0);
         let cb = vb.get(i).copied().unwrap_or(0);
-        if ca > cb {
-            return true;
-        }
-        if ca < cb {
-            return false;
+        if ca != cb {
+            return ca > cb;
         }
     }
     false
 }
 
-/// Download a file from a URL to a temp path. Returns the path on success.
-pub fn download_to_temp(download_url: &str, filename: &str) -> Result<std::path::PathBuf, String> {
-    let response = ureq::get(download_url)
-        .set("User-Agent", "SaveMyEyes-Updater")
-        .call()
-        .map_err(|e| format!("Download failed: {}", e))?;
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    let temp_dir = std::env::temp_dir();
-    let temp_path = temp_dir.join(filename);
-
-    let mut reader = response.into_reader();
-    let mut file = std::fs::File::create(&temp_path)
-        .map_err(|e| format!("Failed to create temp file: {}", e))?;
-    std::io::copy(&mut reader, &mut file)
-        .map_err(|e| format!("Failed to write update: {}", e))?;
-
-    Ok(temp_path)
-}
-
-/// Check if the app was just updated (launched with --updated flag)
-pub fn was_just_updated() -> bool {
-    std::env::args().any(|a| a == "--updated")
-}
-
-/// Open a URL in the default browser (cross-platform)
-pub fn open_url(url: &str) {
-    #[cfg(target_os = "windows")]
-    {
-        // On Windows, the windows/ crate provides its own open_url via ShellExecuteW.
-        // This fallback uses cmd as a last resort.
-        let _ = std::process::Command::new("cmd")
-            .args(["/C", "start", "", url])
-            .spawn();
+    #[test]
+    fn compares_versions() {
+        assert!(version_newer("26.2", "26.1.0"));
+        assert!(version_newer("v26.2", "26.1"));
+        assert!(version_newer("26.10", "26.9"));
+        assert!(version_newer("26.1.1", "26.1"));
+        assert!(!version_newer("26.1", "26.1.0"));
+        assert!(!version_newer("26.1.0", "26.1"));
+        assert!(!version_newer("26.1", "26.2"));
+        assert!(!version_newer("not-a-version", "26.1"));
     }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open").arg(url).spawn();
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+
+    #[test]
+    fn display_version_drops_trailing_zero_patch() {
+        assert_eq!(display_version_of("26.1.0"), "26.1");
+        assert_eq!(display_version_of("26.1.1"), "26.1.1");
+        assert_eq!(display_version_of("26.1"), "26.1");
     }
 }
