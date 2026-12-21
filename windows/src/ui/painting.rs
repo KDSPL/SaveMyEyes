@@ -213,18 +213,50 @@ fn draw_header(hdc: HDC, y: i32, state: &mut UiState, fonts: &Fonts) -> i32 {
     let credit_by = "An open-source project by";
     let credit_name = "KraftPixel";
     let (_, h1) = measure_text(hdc, credit_by, fonts.xxs);
-    let (w2, _) = measure_text(hdc, credit_name, fonts.xs);
+    let (w2, h2) = measure_text(hdc, credit_name, fonts.xs);
+    let credit_name_y = y + 4 + h1 + 1;
     draw_text_right(hdc, credit_by, right, y + 4, CLR_MUTED_FG, fonts.xxs);
-    draw_text_right(hdc, credit_name, right, y + 4 + h1 + 1, CLR_BRAND, fonts.xs);
+    draw_text_right(hdc, credit_name, right, credit_name_y, CLR_BRAND, fonts.xs);
 
-    state.credit_rect = RECT {
-        left: right - w2.max(120),
-        top: y,
+    let modified_by = "Modified by";
+    let modified_name = "kimchi";
+    let (_, h3) = measure_text(hdc, modified_by, fonts.xxs);
+    let (w4, h4) = measure_text(hdc, modified_name, fonts.xs);
+    let modified_by_y = credit_name_y + h2 + 6;
+    let modified_name_y = modified_by_y + h3 + 1;
+    draw_text_right(
+        hdc,
+        modified_by,
         right,
-        bottom: y + icon_size,
+        modified_by_y,
+        CLR_MUTED_FG,
+        fonts.xxs,
+    );
+    draw_text_right(
+        hdc,
+        modified_name,
+        right,
+        modified_name_y,
+        CLR_BRAND,
+        fonts.xs,
+    );
+
+    // Only the names themselves are clickable, not the "by" labels above them.
+    state.credit_rect = RECT {
+        left: right - w2,
+        top: credit_name_y,
+        right,
+        bottom: credit_name_y + h2,
     };
 
-    let header_bottom = y + icon_size + 8;
+    state.kimchi_credit_rect = RECT {
+        left: right - w4,
+        top: modified_name_y,
+        right,
+        bottom: modified_name_y + h4,
+    };
+
+    let header_bottom = (y + icon_size).max(modified_name_y + h4) + 8;
 
     unsafe {
         let pen = CreatePen(PS_SOLID, 1, CLR_BORDER);

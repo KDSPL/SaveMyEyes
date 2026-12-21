@@ -113,8 +113,9 @@ pub struct UiState {
     pub toast_message: String,
     pub toast_visible: bool,
 
-    // Header credit link
+    // Header credit links
     pub credit_rect: RECT,
+    pub kimchi_credit_rect: RECT,
 }
 
 impl UiState {
@@ -147,6 +148,7 @@ impl UiState {
             toast_visible: false,
 
             credit_rect: RECT::default(),
+            kimchi_credit_rect: RECT::default(),
         }
     }
 }

@@ -5,7 +5,6 @@ mod autostart;
 mod config;
 mod hotkeys;
 mod overlay;
-mod tray;
 mod ui;
 mod updater;
 
@@ -37,9 +36,6 @@ fn main() {
 
     // Create the settings window
     let hwnd = ui::create_window(config.clone());
-
-    // Setup system tray
-    tray::add_tray_icon(hwnd);
 
     // Register global hotkeys
     hotkeys::register_all(hwnd);
@@ -100,7 +96,6 @@ fn main() {
 
     // Cleanup
     hotkeys::unregister_all(hwnd);
-    tray::remove_tray_icon(hwnd);
     overlay::hide_overlay();
 }
 

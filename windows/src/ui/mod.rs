@@ -6,7 +6,7 @@ use controls::*;
 use theme::*;
 
 use crate::config::{self, AppConfig};
-use crate::{autostart, overlay, tray, updater};
+use crate::{autostart, overlay, updater};
 
 use std::sync::{Arc, Mutex};
 use windows::core::PCWSTR;
@@ -17,7 +17,6 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const CLASS_NAME: &str = "SaveMyEyesSettingsWnd\0";
-const WM_TRAY_CALLBACK: u32 = tray::WM_TRAY_ICON;
 const TOAST_TIMER_ID: usize = 100;
 const STATUS_CLEAR_TIMER_ID: usize = 101;
 
@@ -486,6 +485,12 @@ unsafe extern "system" fn wnd_proc(
                 return LRESULT(0);
             }
 
+            // Modified-by credit link
+            if point_in_rect(x, y, &state.ui.kimchi_credit_rect) {
+                updater::open_url("https://kimchi64.dev");
+                return LRESULT(0);
+            }
+
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
 
@@ -592,51 +597,6 @@ unsafe extern "system" fn wnd_proc(
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
 
-        WM_COMMAND => {
-            let cmd = (wparam.0 & 0xFFFF) as u32;
-            match cmd {
-                tray::IDM_TOGGLE => {
-                    if !WND_STATE.is_null() {
-                        let state = &mut *WND_STATE;
-                        let mut cfg = state.config.lock().unwrap();
-                        cfg.is_enabled = !cfg.is_enabled;
-                        state.ui.enabled_toggle.checked = cfg.is_enabled;
-                        config::save_config(&cfg);
-                        if cfg.is_enabled {
-                            overlay::show_overlay(cfg.opacity, false);
-                        } else {
-                            overlay::hide_overlay();
-                        }
-                        drop(cfg);
-                        invalidate(hwnd);
-                    }
-                }
-                tray::IDM_SETTINGS => {
-                    show_window(hwnd);
-                }
-                tray::IDM_QUIT => {
-                    tray::remove_tray_icon(hwnd);
-                    PostQuitMessage(0);
-                }
-                _ => {}
-            }
-            LRESULT(0)
-        }
-
-        WM_TRAY_CALLBACK => {
-            let event = (lparam.0 & 0xFFFF) as u32;
-            match event {
-                WM_LBUTTONUP => {
-                    show_window(hwnd);
-                }
-                WM_RBUTTONUP => {
-                    tray::show_context_menu(hwnd);
-                }
-                _ => {}
-            }
-            LRESULT(0)
-        }
-
         WM_HOTKEY => {
             if !WND_STATE.is_null() {
                 let state = &mut *WND_STATE;
@@ -719,8 +679,8 @@ unsafe extern "system" fn wnd_proc(
         }
 
         WM_CLOSE => {
-            // Hide to tray instead of quitting
-            hide_window(hwnd);
+            // Close the application instead of hiding the window to the tray.
+            let _ = DestroyWindow(hwnd);
             LRESULT(0)
         }
 
